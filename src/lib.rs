@@ -65,7 +65,7 @@ pub trait Channel {
     fn send(&mut self, msg: Message) -> Result<(), &'static str>;
     /// Try to receive a message (non-blocking).
     fn receive(&mut self) -> Option<Message>;
-    /// Close the channel. No more sends or receives.
+    /// Close the channel. No more sends; what is queued can still be received.
     fn close(&mut self);
     /// Check if the channel is open.
     fn is_open(&self) -> bool;
@@ -130,22 +130,25 @@ impl Channel for DirectChannel {
 
 // ---- BroadcastChannel ----
 
-/// One-to-many channel. Messages are delivered to all subscribers.
+/// One-to-many channel. Each subscriber gets its own copy of every message
+/// sent while it is subscribed. A message sent with no subscribers is dropped.
 #[derive(Debug, Clone)]
 pub struct BroadcastChannel {
     name: String,
     subscribers: Vec<String>,
-    pending: VecDeque<Message>,
+    /// One queue per subscriber, in the same order as `subscribers`.
+    queues: Vec<VecDeque<Message>>,
     state: ChannelState,
     capacity: usize,
 }
 
 impl BroadcastChannel {
+    /// `capacity` bounds each subscriber's queue.
     pub fn new(name: &str, capacity: usize) -> Self {
         Self {
             name: name.to_string(),
             subscribers: Vec::new(),
-            pending: VecDeque::new(),
+            queues: Vec::new(),
             state: ChannelState::Open,
             capacity,
         }
@@ -155,18 +158,28 @@ impl BroadcastChannel {
         &self.name
     }
 
-    /// Subscribe a recipient.
+    /// Subscribe a recipient. It sees only messages sent from now on.
     pub fn subscribe(&mut self, recipient: &str) -> Result<(), &'static str> {
-        if self.subscribers.contains(&recipient.to_string()) {
+        if self.subscribers.iter().any(|s| s == recipient) {
             return Err("Already subscribed");
         }
         self.subscribers.push(recipient.to_string());
+        self.queues.push(VecDeque::new());
         Ok(())
     }
 
-    /// Unsubscribe a recipient.
+    /// Unsubscribe a recipient and drop what it has not read.
     pub fn unsubscribe(&mut self, recipient: &str) {
-        self.subscribers.retain(|s| s != recipient);
+        if let Some(i) = self.subscribers.iter().position(|s| s == recipient) {
+            self.subscribers.remove(i);
+            self.queues.remove(i);
+        }
+    }
+
+    /// Take this subscriber's next message.
+    pub fn receive_for(&mut self, recipient: &str) -> Option<Message> {
+        let i = self.subscribers.iter().position(|s| s == recipient)?;
+        self.queues[i].pop_front()
     }
 
     pub fn subscriber_count(&self) -> usize {
@@ -179,19 +192,24 @@ impl BroadcastChannel {
 }
 
 impl Channel for BroadcastChannel {
+    /// Fails, and delivers to nobody, if any subscriber's queue is full.
     fn send(&mut self, msg: Message) -> Result<(), &'static str> {
         if self.state == ChannelState::Closed {
             return Err("Channel is closed");
         }
-        if self.pending.len() >= self.capacity {
+        if self.queues.iter().any(|q| q.len() >= self.capacity) {
             return Err("Channel buffer full");
         }
-        self.pending.push_back(msg);
+        for q in &mut self.queues {
+            q.push_back(msg.clone());
+        }
         Ok(())
     }
 
+    /// The next unread copy of the first subscriber that has one. Use
+    /// [`BroadcastChannel::receive_for`] to read as one subscriber.
     fn receive(&mut self) -> Option<Message> {
-        self.pending.pop_front()
+        self.queues.iter_mut().find_map(VecDeque::pop_front)
     }
 
     fn close(&mut self) {
@@ -202,8 +220,9 @@ impl Channel for BroadcastChannel {
         self.state == ChannelState::Open
     }
 
+    /// Unread copies over all subscribers.
     fn pending_count(&self) -> usize {
-        self.pending.len()
+        self.queues.iter().map(VecDeque::len).sum()
     }
 }
 
@@ -303,6 +322,11 @@ struct TrackedMessage {
 }
 
 /// Channel with acknowledgment and retry logic.
+///
+/// `send` queues the message for [`receive`](Channel::receive) and tracks it
+/// until [`ack`](ReliableChannel::ack). A retry queues it again, so a receiver
+/// can see one message more than once. `capacity` bounds both the unread queue
+/// and the number of unacknowledged messages.
 #[derive(Debug, Clone)]
 pub struct ReliableChannel {
     name: String,
@@ -329,29 +353,36 @@ impl ReliableChannel {
         &self.name
     }
 
-    /// Acknowledge receipt of a message by ID.
+    /// Acknowledge receipt of a message by ID. An unread copy is dropped.
     pub fn ack(&mut self, msg_id: u64) -> Result<(), &'static str> {
-        for tracked in &mut self.outbox {
-            if tracked.msg.id == msg_id {
-                tracked.status = DeliveryStatus::Acknowledged;
-                return Ok(());
-            }
-        }
-        Err("Message ID not found in outbox")
+        let tracked = self
+            .outbox
+            .iter_mut()
+            .find(|t| t.msg.id == msg_id)
+            .ok_or("Message ID not found in outbox")?;
+        tracked.status = DeliveryStatus::Acknowledged;
+        self.inbox.retain(|m| m.id != msg_id);
+        Ok(())
     }
 
-    /// Retry all pending messages that haven't exceeded max retries.
-    /// Returns number of messages retried.
+    /// Retry all pending messages that haven't exceeded max retries: each is
+    /// queued for `receive` again, unless its last copy is still unread or the
+    /// queue is full. Returns number of messages retried.
     pub fn retry_pending(&mut self) -> u32 {
         let mut retried = 0u32;
         for tracked in &mut self.outbox {
-            if tracked.status == DeliveryStatus::Pending && tracked.retries < tracked.max_retries {
-                tracked.retries += 1;
-                retried += 1;
-            } else if tracked.status == DeliveryStatus::Pending
-                && tracked.retries >= tracked.max_retries
-            {
+            if tracked.status != DeliveryStatus::Pending {
+                continue;
+            }
+            if tracked.retries >= tracked.max_retries {
                 tracked.status = DeliveryStatus::Failed;
+                continue;
+            }
+            tracked.retries += 1;
+            retried += 1;
+            let unread = self.inbox.iter().any(|m| m.id == tracked.msg.id);
+            if !unread && self.inbox.len() < self.capacity {
+                self.inbox.push_back(tracked.msg.clone());
             }
         }
         retried
@@ -377,13 +408,27 @@ impl ReliableChannel {
 }
 
 impl Channel for ReliableChannel {
+    /// Refuses an ID that is still awaiting acknowledgment.
     fn send(&mut self, msg: Message) -> Result<(), &'static str> {
         if self.state == ChannelState::Closed {
             return Err("Channel is closed");
         }
-        if self.inbox.len() + self.outbox.len() >= self.capacity {
+        if self
+            .outbox
+            .iter()
+            .any(|t| t.msg.id == msg.id && t.status == DeliveryStatus::Pending)
+        {
+            return Err("Message ID already pending");
+        }
+        if self.inbox.len() >= self.capacity
+            || self.count_with_status(DeliveryStatus::Pending) >= self.capacity
+        {
             return Err("Channel buffer full");
         }
+        // Forget a finished message, or a failed one, that had this ID.
+        self.outbox.retain(|t| t.msg.id != msg.id);
+        self.inbox.retain(|m| m.id != msg.id);
+        self.inbox.push_back(msg.clone());
         self.outbox.push(TrackedMessage {
             msg,
             status: DeliveryStatus::Pending,
@@ -405,8 +450,10 @@ impl Channel for ReliableChannel {
         self.state == ChannelState::Open
     }
 
+    /// Messages waiting to be received. For unacknowledged ones use
+    /// [`ReliableChannel::count_with_status`].
     fn pending_count(&self) -> usize {
-        self.inbox.len() + self.outbox.len()
+        self.inbox.len()
     }
 }
 
@@ -417,6 +464,8 @@ impl Channel for ReliableChannel {
 pub struct ChannelMux {
     channels: Vec<(String, DirectChannel)>,
     state: ChannelState,
+    /// Where `receive_any` looks first.
+    next: usize,
 }
 
 impl ChannelMux {
@@ -424,6 +473,7 @@ impl ChannelMux {
         Self {
             channels: Vec::new(),
             state: ChannelState::Open,
+            next: 0,
         }
     }
 
@@ -445,6 +495,9 @@ impl ChannelMux {
             .position(|(n, _)| n == name)
             .ok_or("Channel not found")?;
         self.channels.remove(idx);
+        if idx < self.next {
+            self.next -= 1;
+        }
         Ok(())
     }
 
@@ -469,10 +522,15 @@ impl ChannelMux {
             .and_then(|(_, ch)| ch.receive())
     }
 
-    /// Receive from any sub-channel that has a message (round-robin).
+    /// Receive from any sub-channel that has a message (round-robin): the
+    /// search starts after the channel served last.
     pub fn receive_any(&mut self) -> Option<(String, Message)> {
-        for (name, ch) in &mut self.channels {
+        let n = self.channels.len();
+        for step in 0..n {
+            let i = (self.next + step) % n;
+            let (name, ch) = &mut self.channels[i];
             if let Some(msg) = ch.receive() {
+                self.next = i + 1;
                 return Some((name.clone(), msg));
             }
         }
