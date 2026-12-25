@@ -33,7 +33,13 @@ pub struct Message {
 }
 
 impl Message {
-    pub fn new(id: u64, sender: &str, recipient: &str, payload: Vec<u8>, priority: TernaryPriority) -> Self {
+    pub fn new(
+        id: u64,
+        sender: &str,
+        recipient: &str,
+        payload: Vec<u8>,
+        priority: TernaryPriority,
+    ) -> Self {
         Self {
             id,
             sender: sender.to_string(),
@@ -366,8 +372,7 @@ impl ReliableChannel {
 
     /// Remove acknowledged and failed messages from outbox.
     pub fn clean_outbox(&mut self) {
-        self.outbox
-            .retain(|t| t.status == DeliveryStatus::Pending);
+        self.outbox.retain(|t| t.status == DeliveryStatus::Pending);
     }
 }
 
@@ -580,7 +585,8 @@ mod tests {
     fn broadcast_send_receive() {
         let mut ch = BroadcastChannel::new("bc", 10);
         ch.subscribe("agent1").unwrap();
-        ch.send(msg(1, "src", "all", TernaryPriority::Positive)).unwrap();
+        ch.send(msg(1, "src", "all", TernaryPriority::Positive))
+            .unwrap();
         let m = ch.receive().unwrap();
         assert_eq!(m.id, 1);
     }
@@ -598,9 +604,11 @@ mod tests {
     #[test]
     fn priority_positive_first() {
         let mut ch = PriorityChannel::new("pq", 10);
-        ch.send(msg(1, "a", "b", TernaryPriority::Negative)).unwrap();
+        ch.send(msg(1, "a", "b", TernaryPriority::Negative))
+            .unwrap();
         ch.send(msg(2, "a", "b", TernaryPriority::Neutral)).unwrap();
-        ch.send(msg(3, "a", "b", TernaryPriority::Positive)).unwrap();
+        ch.send(msg(3, "a", "b", TernaryPriority::Positive))
+            .unwrap();
         assert_eq!(ch.receive().unwrap().id, 3); // positive first
         assert_eq!(ch.receive().unwrap().id, 2); // then neutral
         assert_eq!(ch.receive().unwrap().id, 1); // then negative
@@ -609,7 +617,8 @@ mod tests {
     #[test]
     fn priority_neutral_before_negative() {
         let mut ch = PriorityChannel::new("pq", 10);
-        ch.send(msg(1, "a", "b", TernaryPriority::Negative)).unwrap();
+        ch.send(msg(1, "a", "b", TernaryPriority::Negative))
+            .unwrap();
         ch.send(msg(2, "a", "b", TernaryPriority::Neutral)).unwrap();
         assert_eq!(ch.receive().unwrap().id, 2);
         assert_eq!(ch.receive().unwrap().id, 1);
@@ -618,16 +627,21 @@ mod tests {
     #[test]
     fn priority_capacity() {
         let mut ch = PriorityChannel::new("pq", 2);
-        ch.send(msg(1, "a", "b", TernaryPriority::Positive)).unwrap();
+        ch.send(msg(1, "a", "b", TernaryPriority::Positive))
+            .unwrap();
         ch.send(msg(2, "a", "b", TernaryPriority::Neutral)).unwrap();
-        assert!(ch.send(msg(3, "a", "b", TernaryPriority::Negative)).is_err());
+        assert!(ch
+            .send(msg(3, "a", "b", TernaryPriority::Negative))
+            .is_err());
     }
 
     #[test]
     fn priority_close_blocks_send() {
         let mut ch = PriorityChannel::new("pq", 10);
         ch.close();
-        assert!(ch.send(msg(1, "a", "b", TernaryPriority::Positive)).is_err());
+        assert!(ch
+            .send(msg(1, "a", "b", TernaryPriority::Positive))
+            .is_err());
     }
 
     // -- ReliableChannel tests --
@@ -698,8 +712,10 @@ mod tests {
         let mut mux = ChannelMux::new();
         mux.add_channel("ch1", 10).unwrap();
         mux.add_channel("ch2", 10).unwrap();
-        mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral)).unwrap();
-        mux.send_on("ch2", msg(2, "a", "b", TernaryPriority::Neutral)).unwrap();
+        mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral))
+            .unwrap();
+        mux.send_on("ch2", msg(2, "a", "b", TernaryPriority::Neutral))
+            .unwrap();
         assert_eq!(mux.receive_from("ch1").unwrap().id, 1);
         assert_eq!(mux.receive_from("ch2").unwrap().id, 2);
     }
@@ -708,7 +724,8 @@ mod tests {
     fn mux_receive_any() {
         let mut mux = ChannelMux::new();
         mux.add_channel("ch1", 10).unwrap();
-        mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral)).unwrap();
+        mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral))
+            .unwrap();
         let (name, m) = mux.receive_any().unwrap();
         assert_eq!(name, "ch1");
         assert_eq!(m.id, 1);
@@ -720,7 +737,9 @@ mod tests {
         mux.add_channel("ch1", 10).unwrap();
         mux.close();
         assert!(!mux.is_open());
-        assert!(mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral)).is_err());
+        assert!(mux
+            .send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral))
+            .is_err());
     }
 
     #[test]
@@ -728,8 +747,10 @@ mod tests {
         let mut mux = ChannelMux::new();
         mux.add_channel("ch1", 10).unwrap();
         mux.add_channel("ch2", 10).unwrap();
-        mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral)).unwrap();
-        mux.send_on("ch2", msg(2, "a", "b", TernaryPriority::Neutral)).unwrap();
+        mux.send_on("ch1", msg(1, "a", "b", TernaryPriority::Neutral))
+            .unwrap();
+        mux.send_on("ch2", msg(2, "a", "b", TernaryPriority::Neutral))
+            .unwrap();
         assert_eq!(mux.total_pending(), 2);
     }
 
