@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Textbook documentation pass: measured worked example
+  (`examples/worked_example.rs`), theory notes (bounded queues,
+  strict priority/starvation, at-least-once), limitations section,
+  references, crate metadata. No API or behaviour changes.
+
 ## 0.2.0
 
 Behaviour changes, so the minor version moves.

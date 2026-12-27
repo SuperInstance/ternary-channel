@@ -59,6 +59,60 @@ let got = ch.receive().unwrap();
 println!("Priority: {:?}, payload: {:?}", got.priority, got.payload);
 ```
 
+## Worked example (measured)
+
+`cargo run --example worked_example` prints:
+
+```text
+priority receive order=[3, 4, 2, 1]
+first receive id=Some(10)
+retry_pending requeued=1
+duplicate receive id=Some(10)
+after ack retry_pending=0
+```
+
+Messages 1–4 were sent Negative, Neutral, Positive, Positive; they
+arrive Positive-first, FIFO within the priority (`3` before `4`).
+The reliable half shows at-least-once delivery in four lines: the
+message is received, not acked, re-queued by `retry_pending()`, and
+received a second time. Deduplication by `Message::id` is the
+receiver's job.
+
+## Theory notes
+
+These are bounded queues, and the bound is the point: `send` returns
+`Err` at capacity instead of growing without limit or blocking, so
+backpressure is explicit and the caller decides whether to drop,
+retry, or shed load. `PriorityChannel` is three FIFO queues drained
+in priority order — strict priority, so starvation of Negative
+traffic under sustained Positive load is possible by construction;
+if that matters, add aging above this crate. `ReliableChannel`
+implements at-least-once delivery with caller-driven retry: there is
+no timer, so "overdue" means whatever the caller's loop says it
+means, and duplicates are expected, not exceptional. Exactly-once is
+not on offer — as in distributed systems generally, it is assembled
+from at-least-once plus idempotent receivers.
+
+## Limitations
+
+- **In-process only.** No sockets, threads, async, timers, or wire
+  format; `receive` never blocks and returns `None` when empty.
+  Polling or wrapping in your own event loop is on you.
+- **Errors are `&'static str`.** Fine for logs, poor for programmatic
+  handling; match on the string or pre-check capacity/state.
+- **Starvation** of low priorities under sustained high-priority load
+  (strict priority, no aging).
+- **Broadcast is all-or-nothing:** one full subscriber queue fails the
+  send for everyone, and a send with no subscribers drops the message.
+  Each subscriber gets a full clone of the message.
+- **Reliable lookups are O(n)** (`ack`, `status` walk the outbox),
+  finished records accumulate until `clean_outbox()`, and duplicate
+  delivery is normal (see worked example).
+- `ChannelMux` name lookup is a linear search; fine for a handful of
+  rooms, not for thousands of channels.
+- Priority is only honoured by `PriorityChannel`; the other channels
+  carry the field and ignore it.
+
 ## API
 
 | Type | Description |
@@ -75,15 +129,24 @@ println!("Priority: {:?}, payload: {:?}", got.priority, got.payload);
 
 ## Architecture Notes
 
-Ternary Channel provides the communication primitives for inter-room messaging in SuperInstance. In γ + η = C, Positive (+1) priority messages drive γ (growth — urgent coordination for expansion) and Negative (-1) priority messages carry η (avoidance — background failure reports and cleanup). It depends on no other crate and defines no wire format.
-
-See [ARCHITECTURE.md](https://github.com/SuperInstance/SuperInstance/blob/main/ARCHITECTURE.md) for communication architecture.
+Ternary Channel is the in-process messaging layer for the
+SuperInstance ternary family: bounded queues whose priority field is
+the family's `{-1, 0, +1}` value. It depends on no other crate and
+defines no wire format. Siblings:
+[`ternary-types`](https://crates.io/crates/ternary-types) (the shared
+trit type), [`ternary-consensus`](https://crates.io/crates/ternary-consensus)
+(three-valued voting simulation),
+[`ternary-semaphore`](https://crates.io/crates/ternary-semaphore)
+(ternary resource permits).
 
 ## References
 
 1. Hoare, C. A. R. (1978). "Communicating Sequential Processes." *Communications of the ACM*, 21(8), 666–677.
 2. Tanenbaum, A. S. & Van Steen, M. (2017). *Distributed Systems*, 3rd ed. Pearson.
-3. Tokio Documentation (2024). "Asynchronous Channels in Rust."
+3. Saltzer, J. H., Reed, D. P., Clark, D. D. (1984). "End-to-End
+   Arguments in System Design." *ACM Transactions on Computer
+   Systems* 2(4), 277-288. - Why reliability and deduplication belong
+   at the endpoints, as they do here.
 
 ## License
 

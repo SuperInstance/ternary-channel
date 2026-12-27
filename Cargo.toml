@@ -1,8 +1,13 @@
 [package]
 repository = "https://github.com/SuperInstance/ternary-channel"
 name = "ternary-channel"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
 description = "Communication channel abstractions for inter-room messaging in ternary fleets"
 exclude = [".github/"]
+homepage = "https://github.com/SuperInstance/ternary-channel"
+documentation = "https://docs.rs/ternary-channel"
+readme = "README.md"
+keywords = ["ternary", "channels", "messaging", "queue", "priority"]
+categories = ["algorithms", "data-structures"]
